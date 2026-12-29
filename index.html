@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Band/Orchestra Video Submission</title>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0 auto; max-width:750px; padding:14px; background:#f3f5f9; color:#1e3250; font:16px/1.4 Arial, sans-serif; }
+  header, section { border-radius:16px; padding:20px; margin-bottom:16px; box-shadow:0 3px 14px #1e32500f; }
+  section { background:#fff; }
+  header { background:#1e3250; color:#fff; text-align:center; }
+  h1 { margin:8px 0; font-size:clamp(22px,5vw,33px); }
+  h2 { margin:0 0 16px; font-size:20px; }
+  label { display:block; margin:16px 0 6px; font-weight:700; }
+  input[type=text], select { width:100%; padding:13px; font:inherit; border:1px solid #ccd2dc; border-radius:8px; background:#fff; }
+  .hint { color:#667089; font-size:14px; }
+  .screen { background:#e9ecf1; border-radius:12px; padding:10px; text-align:center; }
+  canvas { width:100%; aspect-ratio:16/9; background:#0d1220; border-radius:10px; display:block; margin-bottom:8px; }
+  .row { display:flex; gap:10px; margin-top:14px; flex-wrap:wrap; }
+  button { flex:1; padding:14px; font:700 16px Arial, sans-serif; color:#fff; border:0; border-radius:8px; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  #on { background:#335a85; } #start { background:#b5473f; } #stop { background:#4d5668; } #send { background:#3f7251; width:100%; }
+  .take { margin-top:14px; } .take video { width:100%; border-radius:10px; }
+  progress { width:100%; margin-top:14px; }
+  #status { font-weight:700; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎵 Band/Orchestra Video Submission</h1>
+  <div>Record your performance, choose your best take, and submit it to your teacher.</div>
+</header>
+
+<section>
+  <h2>1. Student Information</h2>
+  <label for="name">First and last name</label>
+  <input type="text" id="name" placeholder="Enter your first and last name">
+  <label for="cls">Class period</label>
+  <select id="cls"><option value="">Choose your class...</option></select>
+  <label for="code">Class code</label>
+  <input type="text" id="code" placeholder="Your teacher will give you this" autocomplete="off">
+</section>
+
+<section>
+  <h2>2. Record Your Performance</h2>
+  <p class="hint">Allow camera and microphone access when your Chromebook asks. You get 3 takes, up to 3 minutes each.</p>
+  <div class="screen">
+    <canvas id="live" width="1280" height="720"></canvas>
+    <span class="hint" id="note">Your camera preview will appear here.</span>
+  </div>
+  <div class="row">
+    <button id="on">Turn On Camera</button>
+    <button id="start" disabled>● Start Recording</button>
+    <button id="stop" disabled>Stop Recording</button>
+  </div>
+</section>
+
+<section>
+  <h2>3. Review Your Takes</h2>
+  <p class="hint">Select the take you want your teacher to receive.</p>
+  <div id="takes" class="hint">Your recordings will appear here.</div>
+</section>
+
+<section>
+  <h2>4. Submit Your Best Take</h2>
+  <button id="send" disabled>Submit Video to Google Drive</button>
+  <progress id="bar" max="100" value="0" hidden></progress>
+  <p id="status" role="status"></p>
+</section>
+
+<script>
+  // Paste your Apps Script web app address (ends in /exec) here.
+  const UPLOAD_URL = "PASTE_WEB_APP_ADDRESS_HERE";
+  const CLASSES = [
+    ["Period 1", "Beginning Band"], ["Period 2", "Concert Band"], ["Period 4", "Beginning Band"],
+    ["Period 5", "Beginning Orchestra"], ["Period 6", "Concert Orchestra"]
+  ];
+  const $ = id => document.getElementById(id);
+  const takes = [];
+  const camera = document.createElement("video");
+  camera.muted = true;
+  let stream, recorder, timer, chosen, label = "";
+
+  CLASSES.forEach((c, i) => $("cls").add(new Option(c[0] + ": " + c[1], i)));
+  const say = text => { $("status").textContent = text; $("note").textContent = text; };
+
+  function draw() {
+    const g = $("live").getContext("2d");
+    g.drawImage(camera, 0, 0, 1280, 720);
+    if (label) {
+      g.fillStyle = "rgba(0,0,0,.6)";
+      g.fillRect(0, 660, 1280, 60);
+      g.fillStyle = "#fff";
+      g.font = "32px Arial";
+      g.fillText(label, 20, 702);
+    }
+    requestAnimationFrame(draw);
+  }
+
+  $("on").onclick = async () => {
+    $("on").disabled = true;
+    try {
+      // Voice-call filters are off so instruments sound natural.
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+      camera.srcObject = stream;
+      await camera.play();
+      draw();
+      $("start").disabled = false;
+      say("Camera is on. Keep this tab in front while recording.");
+    } catch (error) {
+      $("on").disabled = false;
+      say("Camera or microphone did not turn on (" + error.name + "). Tell your teacher.");
+    }
+  };
+
+  $("start").onclick = () => {
+    const name = $("name").value.trim();
+    const cls = CLASSES[$("cls").value];
+    if (!name || !cls) return say("Enter your name and choose your class first.");
+    label = name + " | " + cls[0];
+    const mixed = new MediaStream([...$("live").captureStream(30).getVideoTracks(), ...stream.getAudioTracks()]);
+    const parts = [];
+    recorder = new MediaRecorder(mixed, { mimeType: "video/webm", videoBitsPerSecond: 2500000 });
+    recorder.ondataavailable = e => parts.push(e.data);
+    recorder.onstop = () => {
+      clearTimeout(timer);
+      addTake(new Blob(parts, { type: "video/webm" }));
+      $("stop").disabled = true;
+      $("start").disabled = takes.length >= 3;
+      say("Take " + takes.length + " of 3 saved. Watch it below.");
+    };
+    recorder.start(1000);
+    timer = setTimeout(() => recorder.stop(), 180000);
+    $("start").disabled = true;
+    $("stop").disabled = false;
+    $("send").disabled = true;
+    say("Recording...");
+  };
+
+  $("stop").onclick = () => recorder.stop();
+
+  function addTake(blob) {
+    takes.push(blob);
+    if (takes.length === 1) $("takes").textContent = "";
+    const box = document.createElement("div");
+    box.className = "take";
+    box.innerHTML = '<label><input type="radio" name="take"> Use take ' + takes.length + '</label><video controls></video>';
+    box.querySelector("video").src = URL.createObjectURL(blob);
+    box.querySelector("input").onchange = () => chosen = blob;
+    $("takes").append(box);
+    box.querySelector("input").click();
+    $("send").disabled = false;
+  }
+
+  // Retries only when the server could not be reached or was too busy.
+  async function call(body) {
+    for (let attempt = 1; ; attempt++) {
+      let result;
+      try {
+        const response = await fetch(UPLOAD_URL, { method: "POST", body: JSON.stringify(body) });
+        result = await response.json();
+      } catch (error) {
+        if (attempt === 4) throw new Error("Could not reach the upload service. Keep this tab open and try again.");
+        await new Promise(r => setTimeout(r, attempt * 2000 + Math.random() * 2000));
+        continue;
+      }
+      if (result.error) throw new Error(result.error);
+      return result;
+    }
+  }
+
+  const toBase64 = blob => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",")[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+
+  $("send").onclick = async () => {
+    const name = $("name").value.trim();
+    const cls = CLASSES[$("cls").value];
+    const code = $("code").value;
+    if (!name || !cls || !code) return say("Fill in your name, class and class code.");
+    const file = chosen;
+    $("send").disabled = true;
+    $("bar").hidden = false;
+    $("bar").value = 0;
+    say("Uploading. Keep this tab open.");
+    try {
+      const up = await call({ action: "start", code, name, period: cls[0], className: cls[1], mimeType: file.type, totalBytes: file.size });
+      let start = 0, done = false;
+      while (!done) {
+        const data = await toBase64(file.slice(start, start + up.chunkBytes));
+        const result = await call({ action: "chunk", uploadId: up.uploadId, data, start });
+        start = result.receivedBytes;
+        done = result.done;
+        $("bar").value = 100 * start / file.size;
+      }
+      say("Submitted! Your teacher has your video.");
+    } catch (error) {
+      say(error.message);
+      $("send").disabled = false;
+    }
+  };
+
+  window.onbeforeunload = () => takes.length ? true : undefined;
+</script>
+</body>
+</html>
